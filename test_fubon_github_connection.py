@@ -1,7 +1,9 @@
 """Manual readiness gate: broker login, uncached stock reads, no trading or persistence."""
 
 import os
-from datetime import datetime, timedelta
+import hashlib
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from fubon_neo.sdk import FubonSDK
@@ -54,7 +56,36 @@ def validate_reads(sdk, account, end):
     return len(inventory), odd_count, len(fills)
 
 
-def run(sdk_factory, env, end):
+def validate_fixed_date_fills(sdk, account, target):
+    """One-day uncached, exact historical fill check. No raw rows leave this process."""
+    day = target.strftime("%Y%m%d")
+    rows = read_rows(sdk.stock.filled_history(account, day, day), "fills")
+    keys = []
+    for record in rows:
+        # Stable fields also available in the archived integrated report.
+        try:
+            trade_date = str(record.date).replace("/", "-")[:10]
+            side = str(record.buy_sell).split(".")[-1].lower()
+            qty = record.filled_qty
+            price = Decimal(str(record.filled_price))
+            if (trade_date != target.isoformat() or side not in ("buy", "sell")
+                    or not isinstance(qty, int) or qty <= 0
+                    or not price.is_finite() or price <= 0
+                    or not record.stock_no or not record.order_no or not record.filled_no):
+                raise ValueError("invalid fill")
+            fields = [trade_date, str(record.stock_no), side, str(qty),
+                      format(price.normalize(), "f"), str(record.order_no), str(record.filled_no)]
+            if any("|" in field or "\\n" in field for field in fields):
+                raise ValueError("invalid field")
+            keys.append("|".join(fields))
+        except Exception:
+            raise ReadinessError("fills: invalid date, side, quantity, price, or identifier") from None
+    if len(keys) != len(set(keys)):
+        raise ReadinessError("fills: duplicate canonical rows")
+    return len(keys), hashlib.sha256("\\n".join(sorted(keys)).encode("utf-8")).hexdigest()
+
+
+def run(sdk_factory, env, end, *, fixed_date=None):
     keys = ("FUBON_USER_ID", "FUBON_PASSWORD", "FUBON_CERT_PATH")
     if any(not env.get(k) for k in keys):
         raise ReadinessError("configuration: missing required login settings")
@@ -73,6 +104,8 @@ def run(sdk_factory, env, end):
         accounts = read_rows(response, stage)
         account = pick_production_account(accounts, env.get("FUBON_EXPECTED_ACCOUNT", "").strip())
         stage = "uncached stock reads"
+        if fixed_date is not None:
+            return validate_fixed_date_fills(sdk, account, fixed_date)
         return validate_reads(sdk, account, end)
     except ReadinessError:
         raise
@@ -92,13 +125,15 @@ def run(sdk_factory, env, end):
 
 
 def main():
+    # Dedicated test branch only. This is not a release candidate or production entry.
+    target = date(2026, 11, 20)
     try:
-        counts = run(FubonSDK, os.environ, datetime.now(ZoneInfo("Asia/Taipei")).date())
+        count, digest = run(FubonSDK, os.environ, target, fixed_date=target)
     except ReadinessError as exc:
         raise SystemExit(f"FAIL: {exc}") from None
-    print(f"PASS: broker login and uncached stock reads; inventory_rows={counts[0]} odd_lot_rows={counts[1]} fills_28d={counts[2]}")
-    if not all(counts):
-        print("NOTE: No rows in one or more categories. Response succeeded but nonempty payload coverage is incomplete.")
+    print(f"PASS: fixed_date={target.isoformat()} fills_rows={count} canonical_sha256={digest}")
+    if not count:
+        print("NOTE: No fills returned; nonempty historical payload not verified.")
 
 
 if __name__ == "__main__":
