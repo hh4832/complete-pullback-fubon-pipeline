@@ -161,14 +161,7 @@ jobs:
       - name: Install official Fubon Neo Linux SDK
         if: steps.asof_guard.outputs.should_run == 'true'
         shell: bash
-        run: |
-          curl --fail --location --retry 3 \
-            "https://www.fbs.com.tw/TradeAPI_SDK/fubon_binary/fubon_neo-2.2.9-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.zip" \
-            --output "$RUNNER_TEMP/fubon-neo.zip"
-          unzip -q "$RUNNER_TEMP/fubon-neo.zip" -d "$RUNNER_TEMP/fubon-neo"
-          wheel_path="$(find "$RUNNER_TEMP/fubon-neo" -type f -name '*.whl' -print -quit)"
-          test -n "$wheel_path"
-          python -m pip install "$wheel_path"
+        run: bash .github/scripts/install-fubon-neo-linux.sh
 
       - name: Restore strategy state from Google Drive
         if: steps.asof_guard.outputs.should_run == 'true'
