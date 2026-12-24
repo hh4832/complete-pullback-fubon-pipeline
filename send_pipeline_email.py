@@ -36,8 +36,22 @@ def main() -> None:
     password = os.environ["SMTP_APP_PASSWORD"].replace(" ", "")
     recipient = os.environ["EMAIL_TO"]
     run_date = os.getenv("RUN_DATE", "unknown-date")
-    exit_code = int(os.getenv("PIPELINE_EXIT_CODE", "1"))
-    status = "SUCCESS" if exit_code == 0 else "FAILED"
+    exit_code = int(os.getenv("PIPELINE_EXIT_CODE") or "1")
+    archive_status = os.getenv("DAILY_ARCHIVE_STATUS")
+    completion_status = os.getenv("COMPLETION_STATUS")
+    status = (
+        "SUCCESS"
+        if exit_code == 0
+        and archive_status in (None, "success")
+        and completion_status in (None, "success")
+        else "FAILED"
+    )
+    if archive_status is None:
+        drive_location = f"Complete_Pullback_Fubon_Pipeline/runs/{run_date}"
+    elif archive_status == "success" and os.getenv("RUN_REMOTE"):
+        drive_location = os.environ["RUN_REMOTE"].removeprefix("gdrive:")
+    else:
+        drive_location = "Archive not verified; see GitHub run."
     run_url = (
         f"{os.getenv('GITHUB_SERVER_URL', 'https://github.com')}/"
         f"{os.getenv('GITHUB_REPOSITORY', '')}/actions/runs/"
@@ -55,7 +69,7 @@ def main() -> None:
                 f"Pipeline status: {status}",
                 f"Run date: {run_date}",
                 f"Output files: {len(included)}",
-                f"Google Drive: Complete_Pullback_Fubon_Pipeline/runs/{run_date}",
+                f"Google Drive: {drive_location}",
                 f"GitHub run: {run_url}",
                 "",
                 "The attached ZIP contains report outputs and pipeline.log only.",

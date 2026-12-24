@@ -1,0 +1,25 @@
+name: Daily report archive regression
+
+on:
+  pull_request:
+    paths:
+      - archive_fubon_daily_reports.py
+      - send_pipeline_email.py
+      - test_daily_archive.py
+      - .github/workflows/run-full-pipeline-manual.yml
+      - .github/workflows/test-daily-archive.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-archive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Run offline archive and email regression tests
+        run: python -m unittest -v test_daily_archive
