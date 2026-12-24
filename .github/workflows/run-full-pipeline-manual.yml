@@ -178,17 +178,15 @@ jobs:
             holdings_entry_conditions.csv
           test -f holdings_entry_conditions.csv
 
-      - name: Prepare unique run archive name
+      - name: Prepare monthly report archive destination
         if: steps.asof_guard.outputs.should_run == 'true'
         shell: bash
         run: |
           RUN_TIMESTAMP="$(TZ=Asia/Taipei date +%Y%m%d_%H%M%S)"
           GIT_SHORT="$(git rev-parse --short HEAD)"
-          RUN_NAME="${RUN_TIMESTAMP}_${GIT_SHORT}"
-          RUN_REMOTE="${QUANT_RESEARCH_REMOTE_ROOT}/${RUN_NAME}"
+          RUN_REMOTE="$(python archive_fubon_daily_reports.py --print-path)"
           echo "RUN_TIMESTAMP=$RUN_TIMESTAMP" >> "$GITHUB_ENV"
           echo "GIT_SHORT=$GIT_SHORT" >> "$GITHUB_ENV"
-          echo "RUN_NAME=$RUN_NAME" >> "$GITHUB_ENV"
           echo "RUN_REMOTE=$RUN_REMOTE" >> "$GITHUB_ENV"
           echo "Archive destination: $RUN_REMOTE"
 
@@ -247,33 +245,30 @@ jobs:
               "gdrive:Complete_Pullback_Fubon_Pipeline/state/holdings_entry_conditions.csv"
           fi
 
-      - name: Upload timestamped archive to Google Drive
-        if: always() && steps.asof_guard.outputs.should_run == 'true'
+      - name: Upload and verify two daily XLSX reports in monthly folder
+        id: daily_archive
+        if: success() && steps.asof_guard.outputs.should_run == 'true' && env.PIPELINE_EXIT_CODE == '0'
         shell: bash
-        run: |
-          if [ -d output_selector ]; then
-            rclone --config "$RUNNER_TEMP/rclone.conf" copy \
-              output_selector "${RUN_REMOTE}/output_selector"
-          fi
-          if [ -d output_integrated_stock ]; then
-            rclone --config "$RUNNER_TEMP/rclone.conf" copy \
-              output_integrated_stock "${RUN_REMOTE}/output_integrated_stock"
-          fi
-          if [ -d strategy_ledger ]; then
-            rclone --config "$RUNNER_TEMP/rclone.conf" copy \
-              strategy_ledger "${RUN_REMOTE}/strategy_ledger"
-          fi
-          if [ -f pipeline.log ]; then
-            rclone --config "$RUNNER_TEMP/rclone.conf" copyto \
-              pipeline.log "${RUN_REMOTE}/pipeline.log"
-          fi
-          if [ -f run_info.txt ]; then
-            rclone --config "$RUNNER_TEMP/rclone.conf" copyto \
-              run_info.txt "${RUN_REMOTE}/run_info.txt"
-          fi
+        run: python archive_fubon_daily_reports.py
+
+      - name: Upload GitHub Artifact
+        id: github_artifact
+        if: always() && steps.asof_guard.outputs.should_run == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: pipeline-${{ env.AS_OF_COMPACT }}-${{ github.run_id }}
+          path: |
+            output_selector/
+            output_integrated_stock/
+            strategy_ledger/
+            pipeline.log
+            run_info.txt
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: Mark as-of date completed
-        if: steps.asof_guard.outputs.should_run == 'true' && env.PIPELINE_EXIT_CODE == '0'
+        id: completion_marker
+        if: success() && steps.asof_guard.outputs.should_run == 'true' && env.PIPELINE_EXIT_CODE == '0' && steps.daily_archive.outcome == 'success' && steps.github_artifact.outcome == 'success'
         shell: bash
         run: |
           MARKER_LOCAL="$RUNNER_TEMP/completed_as_of.txt"
@@ -288,20 +283,6 @@ jobs:
             "$MARKER_LOCAL" \
             "${QUANT_RESEARCH_REMOTE_ROOT}/_state/completed_as_of/${AS_OF_DATE}.txt"
 
-      - name: Upload GitHub Artifact
-        if: always() && steps.asof_guard.outputs.should_run == 'true'
-        uses: actions/upload-artifact@v6
-        with:
-          name: pipeline-${{ env.AS_OF_COMPACT }}-${{ github.run_id }}
-          path: |
-            output_selector/
-            output_integrated_stock/
-            strategy_ledger/
-            pipeline.log
-            run_info.txt
-          if-no-files-found: warn
-          retention-days: 30
-
       - name: Send result email
         if: always() && steps.asof_guard.outputs.should_run == 'true'
         env:
@@ -310,6 +291,8 @@ jobs:
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
           PIPELINE_EXIT_CODE: ${{ env.PIPELINE_EXIT_CODE }}
           RUN_DATE: ${{ env.AS_OF_COMPACT }}
+          DAILY_ARCHIVE_STATUS: ${{ steps.daily_archive.outcome }}
+          COMPLETION_STATUS: ${{ steps.completion_marker.outcome }}
         run: python send_pipeline_email.py
 
       - name: Mark workflow failed when pipeline failed
